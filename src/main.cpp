@@ -33,11 +33,12 @@ std::string get_character_of_the_day(const std::vector<std::string>& images) {
     std::time_t now = std::time(nullptr);
     std::tm* ltm = std::localtime(&now);
 
-    unsigned int date_seed = (ltm->tm_year + 1900) * 10000 + 
-                             (ltm->tm_mon + 1) * 100 + 
-                             ltm->tm_mday;
+unsigned int hour_seed = (ltm->tm_year + 1900) * 1000000 + 
+                         (ltm->tm_mon + 1) * 10000 + 
+                         (ltm->tm_mday) * 100 + 
+                         (ltm->tm_hour % 12); // Locks to the specific 12-hour block
 
-    std::mt19937 gen(date_seed);
+    std::mt19937 gen(hour_seed);
     std::uniform_int_distribution<size_t> distrib(0, images.size() - 1);
 
     return images[distrib(gen)];
@@ -84,6 +85,7 @@ int main(){
     }
 
     std::stringstream text;
+    text << "\x1b[?25l";
     text << image.data.str();
     std::regex pattern("([^/]+)\\.[^.]+$");
     std::smatch match;
@@ -105,7 +107,9 @@ int main(){
         text <<"\x1b[" << y << ";"<< offset[0] + size[0] + 3 << "H" << "\033[3;35m"<< row[0] << "\033[0m "  <<  row[1] << "\x1b[0m";
         y += 1;
     }
+    text <<"\x1b[?25h";
     text <<"\x1b[" << size[1] + 1<< ";"<< 0 << "H" << "\n";
+
     std::cout << text.str();
 
     return 0;
