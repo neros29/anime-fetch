@@ -2,7 +2,7 @@
 CXX = g++
 
 # Flags
-CXXFLAGS = -std=c++20 -MMD -MP -O3 -g
+CXXFLAGS = -std=c++20 -MMD -MP -O0 -g
 
 # Source files
 SOURCES = \

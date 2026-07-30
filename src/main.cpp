@@ -1,9 +1,10 @@
 #include "image.h"
 #include <array>
 #include <filesystem>
+#include <unistd.h>
 #include <vector>
 #include <string>
-#include <random>
+#include <fstream>
 #include <ctime>
 #include <iostream>
 #include <sstream>
@@ -11,11 +12,6 @@
 #include <sys/sysinfo.h>
 #include <fcntl.h>     // Required for AT_FDCWD
 #include <sys/stat.h>  // Required for statx
-
-void clear(){
-    char code[] {"\x1b[2J\x1b[H"};
-    write(1, &code, sizeof(code) - 1);
-}
 
 std::vector<std::string> get_images(std::string assets_dir){
     std::vector<std::string> results;
@@ -27,30 +23,77 @@ std::vector<std::string> get_images(std::string assets_dir){
     return results;
 }
 
-std::string get_character_of_the_day(const std::vector<std::string>& images) {
+std::string choose_image(const std::vector<std::string>& images) {
     if (images.empty()) return "";
+    
+    std::time_t t = std::time(nullptr);
+    std::tm* now = std::localtime(&t);
+    int day_of_year = now->tm_yday; 
+    
+    pid_t current_session = getsid(0);
+    std::string file_path = "/tmp/anime-fetch";
+    std::vector<std::string> sessions {};
+    
+    // 1. Read all existing session lines safely
+    if (std::filesystem::exists(file_path)) {
+        std::ifstream file(file_path);
+        if (!file) {
+            return images[day_of_year % images.size()];
+        }
+        std::string line;
+        while (std::getline(file, line)) {
+            if (line.size() > 1) {
+                sessions.push_back(line);
+            }
+        }
+        file.close();
+    } 
 
-    std::time_t now = std::time(nullptr);
-    std::tm* ltm = std::localtime(&now);
+    int index = -1;
+    std::vector<std::string> active_sessions;
 
-unsigned int hour_seed = (ltm->tm_year + 1900) * 1000000 + 
-                         (ltm->tm_mon + 1) * 10000 + 
-                         (ltm->tm_mday) * 100 + 
-                         (ltm->tm_hour % 12); // Locks to the specific 12-hour block
+    // 2. Parse sessions and filter out dead ones without breaking early
+    for (const std::string& s : sessions) {
+        std::stringstream ss(s);
+        std::string session_id_str, image_index_str;
+        
+        if (std::getline(ss, session_id_str, ',') && std::getline(ss, image_index_str)) {
+            pid_t sid = std::stoi(session_id_str);
+            int img_idx = std::stoi(image_index_str);
+            
+            if (sid == current_session) {
+                index = img_idx;
+                active_sessions.push_back(s); // Keep our own session
+            } else if (kill(sid, 0) == 0) {
+                active_sessions.push_back(s); // Keep other active sessions
+            }
+            // Dead sessions are naturally ignored here because we don't push them
+        }
+    }
 
-    std::mt19937 gen(hour_seed);
-    std::uniform_int_distribution<size_t> distrib(0, images.size() - 1);
+    // 3. If current session wasn't found, assign a new index and save state
+    if (index == -1) {
+        index = (active_sessions.size() + day_of_year) % images.size();
+        
+        // Construct the new session line
+        std::string current_session_line = std::to_string(current_session) + "," + std::to_string(index);
+        active_sessions.push_back(current_session_line);
 
-    return images[distrib(gen)];
+        // Rewrite the file with ONLY the genuinely alive sessions + the current one
+        std::ofstream file(file_path);
+        for (const std::string& line : active_sessions) {
+            file << line << "\n";
+        }
+    }
+
+    return images[index];
 }
-
 int main(){
-    // 1. Image setup
+    int height = 25;
     auto images = get_images("assets/");
-    std::string path = get_character_of_the_day(images);
-    clear();
+    std::string path = choose_image(images);
 
-    std::array<int, 2> size {24, 12};
+    std::array<int, 2> size {height, (height - 1) /2};
     std::array<int, 2> offset {2, 2};
     Image image(path, size, offset);
 
@@ -84,22 +127,40 @@ int main(){
         }
     }
 
-    std::stringstream text;
-    text << "\x1b[?25l";
-    text << image.data.str();
+    // 5. Battery Percentage Fetching
+    std::string battery_string = "N/A";
+    std::ifstream bat_file("/sys/class/power_supply/BAT0/capacity");
+    if (!bat_file) {
+        bat_file.open("/sys/class/power_supply/BAT1/capacity"); // Fallback for some systems
+    }
+    if (bat_file) {
+        std::string capacity;
+        if (bat_file >> capacity) {
+            battery_string = capacity + "%";
+        }
+        bat_file.close();
+    } else {
+        battery_string = "Desktop / No Battery"; 
+    }
+
     std::regex pattern("([^/]+)\\.[^.]+$");
     std::smatch match;
-
     if (std::regex_search(path, match, pattern)) {
         path = match[1].str();
     }
 
+    std::stringstream text;
+    text << "\x1b[?25l";
+    text << "\x1b[2J\x1b[H";
+    text << image.data.str();
+
     std::vector<std::array<std::string, 2>> rows {
-        {"Name", path}, 
-        {"Date", date_buffer}, 
-        {"Time", time_buffer},
+        {"Name",    path}, 
+        {"Date",    date_buffer}, 
+        {"Time",    time_buffer},
+        {"Battery", battery_string}, 
         {"Os Age",  os_age_string},
-        {"Up Time",   uptime_string},
+        {"Up Time", uptime_string},
     };
 
     int y = offset[1];
@@ -108,7 +169,7 @@ int main(){
         y += 1;
     }
     text <<"\x1b[?25h";
-    text <<"\x1b[" << size[1] + 1<< ";"<< 0 << "H" << "\n";
+    text <<"\x1b[" << size[1] + 1<< ";"<< 1 << "H" << "\n";
 
     std::cout << text.str();
 

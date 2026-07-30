@@ -59,6 +59,10 @@ public:
         return data.str();
     }
     Image(std::string filename, std::array<int, 2> size, std::array<int, 2> offset){
-        data <<"\x1b[" << offset[0] << ";"<< offset[1] << "H" << m_get_image_data(filename, size[0], size[1]) << "\x1b[0m";
+        if (offset[0] == -1 || offset[1] == -1){
+            data << m_get_image_data(filename, size[0], size[1]);
+        }else{
+            data <<"\x1b[" << offset[0] << ";"<< offset[1] << "H" << m_get_image_data(filename, size[0], size[1]) << "\x1b[0m";
+        }
     }
 };
