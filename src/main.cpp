@@ -1,7 +1,11 @@
 #include "image.h"
 #include <array>
+#include <cstddef>
+#include <cstdlib>
 #include <filesystem>
+#include <stdexcept>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 #include <string>
 #include <fstream>
@@ -10,92 +14,219 @@
 #include <sstream>
 #include <regex>
 #include <sys/sysinfo.h>
-#include <fcntl.h>     // Required for AT_FDCWD
-#include <sys/stat.h>  // Required for statx
+#include <fcntl.h>     
+#include <sys/stat.h> 
+#include <numeric>
+#include <algorithm>
+#include <random>
 
-std::vector<std::string> get_images(std::string assets_dir){
+std::vector<std::string> get_images(const std::string& assets_dir){
     std::vector<std::string> results;
     for (const auto& entry : std::filesystem::directory_iterator(assets_dir)){
         if (!entry.is_directory()){
-            results.push_back(entry.path().string());
+            results.push_back(std::filesystem::canonical(entry.path()).string());
         }
     }
     return results;
 }
+std::vector<int> get_order(int size, int day){
+    std::vector<int> order(size); 
+    std::iota(order.begin(), order.end(), 0);
+    std::mt19937 gen(day);
+    std::shuffle(order.begin(), order.end(), gen);
+    return order;
+}
 
-std::string choose_image(const std::vector<std::string>& images) {
-    if (images.empty()) return "";
+struct session{
+    int session_id;
+    int index;
+    bool active;
+};
+
+session get_session(const std::string& str){
+    std::stringstream ss(str);
+    std::string session_id_str, image_index_str;
+    pid_t sid = -1;
+    int img_idx = -1;
+    bool active = false;
+    if (std::getline(ss, session_id_str, ',') && std::getline(ss, image_index_str)) {
+        sid = std::stoi(session_id_str);
+        img_idx = std::stoi(image_index_str);
+        if (kill(sid, 0) == 0) {
+            active = true;
+        }
+    }
+    if (sid == -1 | img_idx == -1){
+        throw std::runtime_error{"Line was malformed and could not be parsed correctly"};
+    }
+    return session{sid, img_idx, active};
+}
+
+std::vector<session> parse_file(const std::string& file_path){
+    std::vector<session> sessions {};
     
-    std::time_t t = std::time(nullptr);
-    std::tm* now = std::localtime(&t);
-    int day_of_year = now->tm_yday; 
-    
-    pid_t current_session = getsid(0);
-    std::string file_path = "/tmp/anime-fetch";
-    std::vector<std::string> sessions {};
-    
-    // 1. Read all existing session lines safely
     if (std::filesystem::exists(file_path)) {
         std::ifstream file(file_path);
-        if (!file) {
-            return images[day_of_year % images.size()];
-        }
-        std::string line;
-        while (std::getline(file, line)) {
-            if (line.size() > 1) {
-                sessions.push_back(line);
+        if (file) {
+            std::string line;
+            while (std::getline(file, line)) {
+                if (line.size() > 1) {
+                    session sesh = get_session(line);
+                    if (sesh.active){
+                        sessions.push_back(sesh);
+                    }
+                }
             }
         }
         file.close();
     } 
+    return sessions;
+}
+
+std::string choose_image(const std::vector<std::string>& images, std::string state_file){
+    if (images.empty()) return "";
+
+    
+    pid_t current_session = getsid(0);
+
+    std::string file_path = state_file;
+    std::vector<session> active_sessions = parse_file(file_path);
 
     int index = -1;
-    std::vector<std::string> active_sessions;
 
-    // 2. Parse sessions and filter out dead ones without breaking early
-    for (const std::string& s : sessions) {
-        std::stringstream ss(s);
-        std::string session_id_str, image_index_str;
-        
-        if (std::getline(ss, session_id_str, ',') && std::getline(ss, image_index_str)) {
-            pid_t sid = std::stoi(session_id_str);
-            int img_idx = std::stoi(image_index_str);
-            
-            if (sid == current_session) {
-                index = img_idx;
-                active_sessions.push_back(s); // Keep our own session
-            } else if (kill(sid, 0) == 0) {
-                active_sessions.push_back(s); // Keep other active sessions
-            }
-            // Dead sessions are naturally ignored here because we don't push them
+    std::ofstream file(file_path);
+    for (const session& sesh : active_sessions) {
+        if (sesh.session_id == current_session){
+            index = sesh.index;
         }
+        file << sesh.session_id << ","<< sesh.index << "\n";
     }
-
-    // 3. If current session wasn't found, assign a new index and save state
-    if (index == -1) {
-        index = (active_sessions.size() + day_of_year) % images.size();
-        
-        // Construct the new session line
-        std::string current_session_line = std::to_string(current_session) + "," + std::to_string(index);
-        active_sessions.push_back(current_session_line);
-
-        // Rewrite the file with ONLY the genuinely alive sessions + the current one
-        std::ofstream file(file_path);
-        for (const std::string& line : active_sessions) {
-            file << line << "\n";
-        }
+    if (index == -1){
+        std::time_t t = std::time(nullptr);
+        int day_of_year = std::localtime(&t)->tm_yday;
+        index = get_order(images.size(), day_of_year)[active_sessions.size() % images.size()];
+        file << current_session << ","<< index << "\n";
     }
-
+    file.close();
     return images[index];
 }
-int main(){
-    int height = 25;
-    auto images = get_images("assets/");
-    std::string path = choose_image(images);
 
-    std::array<int, 2> size {height, (height - 1) /2};
-    std::array<int, 2> offset {2, 2};
-    Image image(path, size, offset);
+template<typename K, typename V>
+bool map_contains(K key, std::unordered_map<K, V>& config){
+    return config.find(key) != config.end();
+}
+
+std::unordered_map<std::string, std::string> parse_config(std::string config_file){
+    std::ifstream file(config_file);
+    std::unordered_map<std::string, std::string> conf;
+    if (!file.is_open()){
+        return conf;
+    }
+    std::string line = "";
+    while (std::getline(file, line)){
+        if (line == ""){
+            continue;
+        }
+        auto split = line.find(':');
+        if (split == line.npos){
+            throw std::runtime_error("Error parsing config file. Line: '" + line + "' No : found.");
+        }
+        std::string value = line.substr(split + 1);
+        conf[line.substr(0, split)] = value.substr(value.find_first_not_of(" "), value.find_last_not_of(" "));
+    }
+    return conf;
+}
+
+std::unordered_map<std::string, std::string> parse_args(int argc, char* argv[]){
+    std::unordered_map<std::string, std::string> args;
+    if (argc > 1){
+        std::string key = "";
+        for (size_t i = 1; i < argc; i ++){
+            std::string arg = argv[i];
+            if (arg[0] == '-' && arg[1] == '-'){
+                key = arg.substr(arg.find_first_not_of("-"));
+                args[key] = "";
+            }
+            else if (key != ""){
+                args[key] = arg;
+            }
+        }
+    }
+    return args;
+}
+
+std::string get_config_value(std::string key, std::unordered_map<std::string, std::string>& args, std::unordered_map<std::string, std::string>& config, std::string defualt_value){
+    std::string value = defualt_value;
+    if (map_contains<std::string, std::string>(key, config)){ 
+        value = config[key];
+    }
+    if (map_contains<std::string, std::string>(key, args)){ // args overwrite config path.
+        value = args[key];
+    }
+    return value;
+}
+
+int main(int argc, char* argv[]){
+    std::unordered_map<std::string, std::string> args = parse_args(argc, argv);
+    if (map_contains<std::string, std::string>("help", args)){
+        std::cout  << "Terminal decoration." << std::endl;
+        std::cout  << "Usage: anime-fetch [FLAGS]" << std::endl;
+        std::cout  << "Flags:" << std::endl;
+        std::cout  << "    --config  <path>       path to config file. default = '~/.config/anime-fetch/anime-fetch.txt'" << std::endl;
+        std::cout  << "    --images-path <path>   path to directory containing images. default = '~/.config/anime-fetch/assets/'" << std::endl;
+        std::cout  << "    --state-file <path>    the place for the temporary state file. default = '/tmp/anime-fetch'" << std::endl;
+        std::cout  << "    --print <option>       print a value options [image-path, state-file]" << std::endl;
+        std::cout  << "    --clear                clear the screen before running. " << std::endl;
+        std::cout << std::endl;
+        std::cout  << "Style Configuration: " << std::endl;
+        std::cout  << "    --width <width>   The width in cells for the image to be displayed. default = 25" << std::endl;
+        std::cout  << "    --height <height> The height in cells for the image to be displayed. default = width / 2" << std::endl;
+        exit(0);
+    }
+    std::string home = std::getenv("HOME");
+    std::string config_path = home + "/.config/anime-fetch/anime-fetch.txt";
+    if (map_contains<std::string, std::string>("config", args) && args["config"] != ""){
+        config_path = args["config"];
+    }
+    std::unordered_map<std::string, std::string> config = parse_config(config_path);
+    std::string images_dir = get_config_value("images-path", args, config, home + "/.config/anime-fetch/assets/");
+
+
+    auto images = get_images(images_dir);
+    std::string state_file = get_config_value("state-file", args, config, "/tmp/anime-fetch");
+    if (map_contains<std::string, std::string>("print", args)){
+        if (args["print"] == "images-path"){
+            std::cout << images_dir << std::endl;
+        }
+        else if (args["print"] == "state-file"){
+            std::cout << state_file << std::endl;
+        } else {
+            std::cout << "No value: '" << args["print"] << std::endl;
+        }
+        exit(0);
+    }
+    std::string image_path = choose_image(images, state_file);
+    int width = 25;
+    try {
+        width = std::stoi(get_config_value("width", args, config, "25"));
+    } 
+    catch (std::invalid_argument){
+        width = 25;
+    }
+    int height = -1;
+    try {
+        height = std::stoi(get_config_value("height", args, config, "-1"));
+    } 
+    catch (std::invalid_argument){
+        height = -1;
+    }
+    if (height < 1){
+        height = width / 2;
+    }
+    std::array<int, 2> size {width, height};
+    std::array<int, 2> offset {0, 0};
+
+    Image image(image_path, size, {-1, -1});
 
     // 2. Dates and Times
     std::time_t now = std::time(nullptr);
@@ -145,17 +276,25 @@ int main(){
 
     std::regex pattern("([^/]+)\\.[^.]+$");
     std::smatch match;
-    if (std::regex_search(path, match, pattern)) {
-        path = match[1].str();
+    if (std::regex_search(image_path, match, pattern)) {
+        image_path = match[1].str();
     }
 
     std::stringstream text;
     text << "\x1b[?25l";
-    text << "\x1b[2J\x1b[H";
+    if (map_contains<std::string, std::string>("clear", args)){
+        text << "\x1b[2J\x1b[H"; // clear screen;
+    }
+    if (offset[1] > 0){
+        text << "\x1b[" << offset[1] << "B";
+    }
+    if (offset[0] > 0){
+        text << "\x1b[" << offset[0] << "C";
+    }
     text << image.data.str();
 
     std::vector<std::array<std::string, 2>> rows {
-        {"Name",    path}, 
+        {"Name",    image_path}, 
         {"Date",    date_buffer}, 
         {"Time",    time_buffer},
         {"Battery", battery_string}, 
@@ -163,13 +302,21 @@ int main(){
         {"Up Time", uptime_string},
     };
 
-    int y = offset[1];
+    bool first = true;
+    int y = 0;
     for (std::array<std::string, 2> row : rows){
-        text <<"\x1b[" << y << ";"<< offset[0] + size[0] + 3 << "H" << "\033[3;35m"<< row[0] << "\033[0m "  <<  row[1] << "\x1b[0m";
-        y += 1;
+        if (first){
+            text << "\x1b[" << size[0] + 2 << "C" << "\x1b[3;35m"<< row[0] << "\x1b[0m "  <<  row[1] << "\x1b[0m\n";
+            first = false;
+        } else {
+            text << "\x1b[" << offset[0] + size[0] + 2 << "C" << "\x1b[3;35m"<< row[0] << "\x1b[0m "  <<  row[1] << "\x1b[0m\n";
+        }
+        y ++;
+    }
+    if (y < size[1]){
+        text <<"\x1b[" << size[1] - y<< "B";
     }
     text <<"\x1b[?25h";
-    text <<"\x1b[" << size[1] + 1<< ";"<< 1 << "H" << "\n";
 
     std::cout << text.str();
 

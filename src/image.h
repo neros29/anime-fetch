@@ -29,16 +29,27 @@ public:
     std::stringstream data;
 
     std::string m_get_image_data(const std::string& filename, int coll, int row) {
-        std::ifstream file(filename, std::ios::binary);
-        if (!file) {
-            return "";
+        // std::ifstream file(filename, std::ios::binary);
+        // if (!file) {
+        //     return "";
+        // }
+        // std::vector<char> raw_bytes((std::istreambuf_iterator<char>(file)),
+        //                              std::istreambuf_iterator<char>());
+        // file.close();
+        std::vector<char> raw_bytes;
+        for (char i : filename){
+            raw_bytes.push_back(i);
         }
-        std::vector<char> raw_bytes((std::istreambuf_iterator<char>(file)),
-                                     std::istreambuf_iterator<char>());
-        file.close();
         std::stringstream data;
         std::string b64_payload = base64_encode(raw_bytes);
-        data << "\033_Ga=T,f=100,m=1,c="<< coll << ",r=" << row << ";";
+        data << "\033_Ga=T,t=f,f=100,C=1,N=1,m=1"; 
+        if (coll > 0){
+            data << ",c="<< coll;
+        }
+        if (row > 0){
+            data << ",r=" << row;
+        }
+        data << ";"; // t=f must be changed to t=d if you want to send image bytes rather then path.
         size_t pos = 0;
         size_t chunk_size = 4096; // Transfer safety size limit per specification block
         

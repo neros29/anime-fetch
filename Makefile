@@ -13,7 +13,7 @@ OBJECTS = $(SOURCES:.cpp=.o)
 DEPS    = $(OBJECTS:.o=.d)
 
 # Executable
-EXECUTABLE = build/test
+EXECUTABLE = build/anime-fetch
 
 # Default target
 all: $(EXECUTABLE)
