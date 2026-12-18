@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <unistd.h>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <string>
 #include <fstream>
@@ -19,6 +20,7 @@
 #include <numeric>
 #include <algorithm>
 #include <random>
+#include <functional>
 
 std::vector<std::string> get_images(const std::string& assets_dir){
     std::vector<std::string> results;
@@ -56,7 +58,7 @@ session get_session(const std::string& str){
             active = true;
         }
     }
-    if (sid == -1 | img_idx == -1){
+    if (sid == -1 || img_idx == -1){
         throw std::runtime_error{"Line was malformed and could not be parsed correctly"};
     }
     return session{sid, img_idx, active};
@@ -166,6 +168,67 @@ std::string get_config_value(std::string key, std::unordered_map<std::string, st
     return value;
 }
 
+struct settings {
+    std::unordered_map<std::string, std::string> args;
+    std::unordered_map<std::string, std::string> config;
+};
+
+std::string genrate_time([[maybe_unused]] settings& sets){
+    std::time_t now = std::time(nullptr);
+    std::tm* ltm = std::localtime(&now);
+    char time_buffer[80];
+    std::strftime(time_buffer, sizeof(time_buffer), "%I:%M %p", ltm);
+    return std::string(time_buffer);
+};
+std::string genrate_date([[maybe_unused]] settings& sets){
+    std::time_t now = std::time(nullptr);
+    std::tm* ltm = std::localtime(&now);
+    
+    char date_buffer[80];
+    std::strftime(date_buffer, sizeof(date_buffer), "%A, %B %d, %Y", ltm);
+    return std::string(date_buffer);
+};
+std::string genrate_uptime([[maybe_unused]] settings& sets){
+    struct sysinfo si;
+    sysinfo(&si);
+    long uptime_mins = si.uptime / 60;
+    long uptime_hours = uptime_mins / 60;
+    return std::to_string(uptime_hours) + "h " + std::to_string(uptime_mins % 60) + "m";
+}
+std::string generate_os_age([[maybe_unused]] settings& sets){
+    std::time_t now = std::time(nullptr);
+    std::string os_age_string = "Unknown";
+    struct statx stxbuf;
+    
+    // Requesting STATX_BTIME matches exactly what 'stat -c %W' does
+    if (statx(AT_FDCWD, "/", AT_STATX_SYNC_AS_STAT, STATX_BTIME, &stxbuf) == 0) {
+        if (stxbuf.stx_mask & STATX_BTIME) {
+            std::time_t birth_install = stxbuf.stx_btime.tv_sec; // This is your %W
+            double time_progression = std::difftime(now, birth_install);
+            long days_difference = static_cast<long>(time_progression / 86400);
+            os_age_string = std::to_string(days_difference) + " days";
+        }
+    }
+    return os_age_string;
+}
+std::string generate_batter([[maybe_unused]] settings& sets){
+    std::string battery_string = "N/A";
+    std::ifstream bat_file("/sys/class/power_supply/BAT0/capacity");
+    if (!bat_file) {
+        bat_file.open("/sys/class/power_supply/BAT1/capacity"); // Fallback for some systems
+    }
+    if (bat_file) {
+        std::string capacity;
+        if (bat_file >> capacity) {
+            battery_string = capacity + "%";
+        }
+        bat_file.close();
+    } else {
+        battery_string = "No Battery"; 
+    }
+    return battery_string;
+}
+
 int main(int argc, char* argv[]){
     std::unordered_map<std::string, std::string> args = parse_args(argc, argv);
     if (map_contains<std::string, std::string>("help", args)){
@@ -228,52 +291,6 @@ int main(int argc, char* argv[]){
 
     Image image(image_path, size, {-1, -1});
 
-    // 2. Dates and Times
-    std::time_t now = std::time(nullptr);
-    std::tm* ltm = std::localtime(&now);
-    
-    char time_buffer[80];
-    char date_buffer[80];
-    std::strftime(time_buffer, sizeof(time_buffer), "%I:%M %p", ltm);
-    std::strftime(date_buffer, sizeof(date_buffer), "%A, %B %d, %Y", ltm);
-
-    // 3. Dynamic Uptime calculation
-    struct sysinfo si;
-    sysinfo(&si);
-    long uptime_mins = si.uptime / 60;
-    long uptime_hours = uptime_mins / 60;
-    std::string uptime_string = std::to_string(uptime_hours) + "h " + std::to_string(uptime_mins % 60) + "m";
-
-    // 4. Exact fastfetch OS Age replication using statx
-    std::string os_age_string = "Unknown";
-    struct statx stxbuf;
-    
-    // Requesting STATX_BTIME matches exactly what 'stat -c %W' does
-    if (statx(AT_FDCWD, "/", AT_STATX_SYNC_AS_STAT, STATX_BTIME, &stxbuf) == 0) {
-        if (stxbuf.stx_mask & STATX_BTIME) {
-            std::time_t birth_install = stxbuf.stx_btime.tv_sec; // This is your %W
-            double time_progression = std::difftime(now, birth_install);
-            long days_difference = static_cast<long>(time_progression / 86400);
-            os_age_string = std::to_string(days_difference) + " days";
-        }
-    }
-
-    // 5. Battery Percentage Fetching
-    std::string battery_string = "N/A";
-    std::ifstream bat_file("/sys/class/power_supply/BAT0/capacity");
-    if (!bat_file) {
-        bat_file.open("/sys/class/power_supply/BAT1/capacity"); // Fallback for some systems
-    }
-    if (bat_file) {
-        std::string capacity;
-        if (bat_file >> capacity) {
-            battery_string = capacity + "%";
-        }
-        bat_file.close();
-    } else {
-        battery_string = "Desktop / No Battery"; 
-    }
-
     std::regex pattern("([^/]+)\\.[^.]+$");
     std::smatch match;
     if (std::regex_search(image_path, match, pattern)) {
@@ -292,24 +309,27 @@ int main(int argc, char* argv[]){
         text << "\x1b[" << offset[0] << "C";
     }
     text << image.data.str();
-
-    std::vector<std::array<std::string, 2>> rows {
-        {"Name",    image_path}, 
-        {"Date",    date_buffer}, 
-        {"Time",    time_buffer},
-        {"Battery", battery_string}, 
-        {"Os Age",  os_age_string},
-        {"Up Time", uptime_string},
+    using func_signature = std::function<std::string(settings&)>;
+    std::vector<std::pair<std::string, func_signature>> rows {
+        {"Name",      [&](settings s){return image_path;}}, 
+        {"Date",      genrate_date}, 
+        {"Time",      genrate_time},
+        {"Battery",   generate_batter}, 
+        {"Os Age",    generate_os_age}, 
+        {"Up Time",   genrate_uptime}, 
     };
-
+    settings setts{
+        args,
+        config
+    };
     bool first = true;
     int y = 0;
-    for (std::array<std::string, 2> row : rows){
+    for (std::pair<std::string, func_signature> row : rows){
         if (first){
-            text << "\x1b[" << size[0] + 2 << "C" << "\x1b[3;35m"<< row[0] << "\x1b[0m "  <<  row[1] << "\x1b[0m\n";
+            text << "\x1b[" << size[0] + 2 << "C" << "\x1b[3;35m"<< row.first << "\x1b[0m "  <<  row.second(setts) << "\x1b[0m\n";
             first = false;
         } else {
-            text << "\x1b[" << offset[0] + size[0] + 2 << "C" << "\x1b[3;35m"<< row[0] << "\x1b[0m "  <<  row[1] << "\x1b[0m\n";
+            text << "\x1b[" << offset[0] + size[0] + 2 << "C" << "\x1b[3;35m"<< row.first << "\x1b[0m "  <<  row.second(setts) << "\x1b[0m\n";
         }
         y ++;
     }
